@@ -618,6 +618,7 @@ fun LauncherScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HeaderClockAndDate(
     onClockClick: () -> Unit,
