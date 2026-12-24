@@ -846,13 +846,13 @@ fun evaluateMath(expr: String): String {
             parts.sumOf { it.toDouble() }.toString()
         } else if (clean.contains("-")) {
             val parts = clean.split("-")
-            parts[0].toDouble() - parts.drop(1).sumOf { it.toDouble() }
+            (parts[0].toDouble() - parts.drop(1).sumOf { it.toDouble() }).toString()
         } else if (clean.contains("*")) {
             val parts = clean.split("*")
             parts.fold(1.0) { acc, s -> acc * s.toDouble() }.toString()
         } else if (clean.contains("/")) {
             val parts = clean.split("/")
-            parts[0].toDouble() / parts[1].toDouble()
+            (parts[0].toDouble() / parts[1].toDouble()).toString()
         } else {
             clean.toDouble().toString()
         }
