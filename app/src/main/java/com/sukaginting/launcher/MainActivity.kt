@@ -30,6 +30,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -38,11 +39,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.outlined.Star
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -76,6 +74,8 @@ data class AppItem(
     val icon: Drawable,
     val userHandle: UserHandle,
     val isFavorite: Boolean = false,
+    val customLabel: String = label,
+    val isHidden: Boolean = false,
     val sectionLetter: String = getSectionLetter(label)
 )
 
@@ -145,7 +145,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Crash Handler (Requirement 10)
         val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             try {
@@ -206,14 +205,30 @@ fun LauncherScreen(
     var favoritePackages by remember {
         mutableStateOf(prefs.getStringSet("favorites", emptySet()) ?: emptySet())
     }
+    var hiddenPackages by remember {
+        mutableStateOf(prefs.getStringSet("hidden_apps", emptySet()) ?: emptySet())
+    }
 
     var allApps by remember { mutableStateOf<List<AppItem>>(emptyList()) }
     var searchQuery by remember { mutableStateOf("") }
     var isSearching by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
+    var selectedAppForMenu by remember { mutableStateOf<AppItem?>(null) }
+    var popupFolderApp by remember { mutableStateOf<AppItem?>(null) }
+
+    var userName by remember { mutableStateOf(prefs.getString("user_name", "Daryl") ?: "Daryl") }
+    var clockSize by remember { mutableStateOf(prefs.getFloat("clock_size", 58f)) }
+    var iconSize by remember { mutableStateOf(prefs.getInt("icon_size", 40)) }
+    var scrimAlpha by remember { mutableStateOf(prefs.getFloat("scrim_alpha", 0.35f)) }
 
     fun saveFavorites(newFavs: Set<String>) {
         favoritePackages = newFavs
         prefs.edit().putStringSet("favorites", newFavs).apply()
+    }
+
+    fun saveHidden(newHidden: Set<String>) {
+        hiddenPackages = newHidden
+        prefs.edit().putStringSet("hidden_apps", newHidden).apply()
     }
 
     fun loadApps() {
@@ -221,16 +236,24 @@ fun LauncherScreen(
             val user = Process.myUserHandle()
             val list = launcherApps.getActivityList(null, user)
             val favs = prefs.getStringSet("favorites", emptySet()) ?: emptySet()
+            val hidden = prefs.getStringSet("hidden_apps", emptySet()) ?: emptySet()
+            
             val appItems = list.map { info ->
+                val pkg = info.applicationInfo.packageName
+                val label = info.label.toString()
+                val customName = prefs.getString("custom_label_$pkg", label) ?: label
                 AppItem(
-                    label = info.label.toString(),
-                    packageName = info.applicationInfo.packageName,
+                    label = label,
+                    packageName = pkg,
                     componentName = info.componentName.className,
                     icon = info.getBadgedIcon(0),
                     userHandle = info.user,
-                    isFavorite = favs.contains(info.applicationInfo.packageName)
+                    isFavorite = favs.contains(pkg),
+                    customLabel = customName,
+                    isHidden = hidden.contains(pkg)
                 )
-            }.sortedWith(compareBy({ !it.isFavorite }, { it.label.lowercase(Locale.getDefault()) }))
+            }.filter { !it.isHidden }
+              .sortedWith(compareBy({ !it.isFavorite }, { it.customLabel.lowercase(Locale.getDefault()) }))
             allApps = appItems
         } catch (e: Exception) {
             e.printStackTrace()
@@ -259,7 +282,7 @@ fun LauncherScreen(
             allApps
         } else {
             allApps.filter {
-                it.label.contains(searchQuery, ignoreCase = true) ||
+                it.customLabel.contains(searchQuery, ignoreCase = true) ||
                         it.packageName.contains(searchQuery, ignoreCase = true)
             }
         }
@@ -271,7 +294,7 @@ fun LauncherScreen(
             if (app.isFavorite && !map.containsKey("★")) {
                 map["★"] = index
             }
-            val letter = app.sectionLetter
+            val letter = getSectionLetter(app.customLabel)
             if (!map.containsKey(letter)) {
                 map[letter] = index
             }
@@ -280,8 +303,6 @@ fun LauncherScreen(
     }
 
     val listState = rememberLazyListState()
-
-    // Conflated channel for 60/120fps smooth scrubbing (Requirement 10)
     val scrollChannel = remember { Channel<Int>(capacity = Channel.CONFLATED) }
     LaunchedEffect(scrollChannel) {
         scrollChannel.receiveAsFlow().collectLatest { targetIndex ->
@@ -289,26 +310,23 @@ fun LauncherScreen(
         }
     }
 
-    // 1 Animatable for Wave alphabet scrubber (Requirement 10)
     val waveAnimatable = remember { Animatable(0f) }
     var activeScrubLetter by remember { mutableStateOf<String?>(null) }
-    var selectedAppForMenu by remember { mutableStateOf<AppItem?>(null) }
 
     BackHandler(enabled = isSearching) {
         isSearching = false
         searchQuery = ""
     }
 
-    // Home launcher transparan dengan scrim lembut (0.14 -> 0.24 -> 0.40) (Requirement 10)
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        Color.Black.copy(alpha = 0.14f),
-                        Color.Black.copy(alpha = 0.24f),
-                        Color.Black.copy(alpha = 0.40f)
+                        Color.Black.copy(alpha = scrimAlpha * 0.5f),
+                        Color.Black.copy(alpha = scrimAlpha * 0.75f),
+                        Color.Black.copy(alpha = scrimAlpha)
                     )
                 )
             )
@@ -321,15 +339,15 @@ fun LauncherScreen(
             }
     ) {
         Row(modifier = Modifier.fillMaxSize()) {
-            // Main App List & Header
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
                     .padding(start = 20.dp, end = 8.dp, top = 48.dp, bottom = 16.dp)
             ) {
-                // Header Jam & Tanggal (Requirement 10)
                 HeaderClockAndDate(
+                    userName = userName,
+                    clockSize = clockSize,
                     onClockClick = {
                         try {
                             val intent = Intent(AlarmClock.ACTION_SHOW_ALARMS).apply {
@@ -350,32 +368,61 @@ fun LauncherScreen(
                         } catch (e: Exception) {
                             Toast.makeText(context, "Kalender dibuka", Toast.LENGTH_SHORT).show()
                         }
-                    }
+                    },
+                    onSettingsClick = { showSettingsDialog = true }
                 )
 
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(16.dp))
 
-                // Search Bar jika aktif
                 AnimatedVisibility(visible = isSearching) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 12.dp),
-                        placeholder = { Text("Cari aplikasi...", color = Color.White.copy(alpha = 0.6f)) },
-                        singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
-                            focusedBorderColor = Color.White.copy(alpha = 0.8f),
-                            unfocusedBorderColor = Color.White.copy(alpha = 0.3f)
-                        ),
-                        shape = RoundedCornerShape(16.dp)
-                    )
+                    Column {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp),
+                            placeholder = { Text("Cari aplikasi atau kalkulator...", color = Color.White.copy(alpha = 0.6f)) },
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = Color.White,
+                                unfocusedTextColor = Color.White,
+                                focusedBorderColor = Color.White.copy(alpha = 0.8f),
+                                unfocusedBorderColor = Color.White.copy(alpha = 0.3f)
+                            ),
+                            shape = RoundedCornerShape(16.dp)
+                        )
+                        
+                        if (searchQuery.isNotEmpty() && searchQuery.all { it.isDigit() || it in "+-*/(). " }) {
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp),
+                                colors = CardDefaults.cardColors(containerColor = Color.White.copy(alpha = 0.15f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp).fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Kalkulator Cepat", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
+                                    Text(
+                                        text = try {
+                                            val evaluated = evaluateMath(searchQuery)
+                                            "= $evaluated"
+                                        } catch (e: Exception) {
+                                            "Ketik ekspresi..."
+                                        },
+                                        color = Color.Yellow,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 16.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
-                // Lazy Column Apps
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -387,23 +434,28 @@ fun LauncherScreen(
                     ) { _, app ->
                         AppRowItem(
                             app = app,
+                            iconSize = iconSize,
                             onClick = {
                                 try {
                                     val comp = ComponentName(app.packageName, app.componentName)
                                     launcherApps.startMainActivity(comp, app.userHandle, null, null)
                                 } catch (e: Exception) {
-                                    Toast.makeText(context, "Gagal membuka ${app.label}", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "Gagal membuka ${app.customLabel}", Toast.LENGTH_SHORT).show()
                                 }
                             },
                             onLongClick = {
                                 selectedAppForMenu = app
+                            },
+                            onSwipeRight = {
+                                if (app.isFavorite) {
+                                    popupFolderApp = app
+                                }
                             }
                         )
                     }
                 }
             }
 
-            // Wave Alphabet Scrubber (Requirement 10)
             Column(
                 modifier = Modifier
                     .width(44.dp)
@@ -469,7 +521,6 @@ fun LauncherScreen(
                     }
                 }
 
-                // Tombol Search kecil di bawah A-Z Rail (Requirement 10)
                 IconButton(
                     onClick = { isSearching = !isSearching },
                     modifier = Modifier.size(36.dp)
@@ -484,7 +535,6 @@ fun LauncherScreen(
             }
         }
 
-        // Floating Bubble untuk Alphabet Scrubber di kiri jempol (Requirement 10)
         activeScrubLetter?.let { letter ->
             Box(
                 modifier = Modifier
@@ -504,131 +554,327 @@ fun LauncherScreen(
             }
         }
 
-        // Context Menu App (Favorite, Info, Uninstall) (Requirement 10)
         selectedAppForMenu?.let { app ->
+            var showRenameDialog by remember { mutableStateOf(false) }
+            var newAlias by remember { mutableStateOf(app.customLabel) }
+
+            if (showRenameDialog) {
+                AlertDialog(
+                    onDismissRequest = { showRenameDialog = false },
+                    title = { Text("Ubah Nama Aplikasi") },
+                    text = {
+                        OutlinedTextField(
+                            value = newAlias,
+                            onValueChange = { newAlias = it },
+                            singleLine = true,
+                            label = { Text("Nama Kustom") }
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            if (newAlias.isNotBlank()) {
+                                prefs.edit().putString("custom_label_${app.packageName}", newAlias).apply()
+                                loadApps()
+                            }
+                            showRenameDialog = false
+                            selectedAppForMenu = null
+                        }) {
+                            Text("Simpan")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showRenameDialog = false }) { Text("Batal") }
+                    }
+                )
+            } else {
+                AlertDialog(
+                    onDismissRequest = { selectedAppForMenu = null },
+                    title = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            androidx.compose.foundation.Image(
+                                bitmap = app.icon.toBitmap().asImageBitmap(),
+                                contentDescription = null,
+                                modifier = Modifier.size(36.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = app.customLabel,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    },
+                    text = {
+                        Column {
+                            TextButton(
+                                onClick = {
+                                    val currentSet = prefs.getStringSet("favorites", emptySet()) ?: emptySet()
+                                    val updated = currentSet.toMutableSet()
+                                    if (app.isFavorite) updated.remove(app.packageName) else updated.add(app.packageName)
+                                    saveFavorites(updated)
+                                    loadApps()
+                                    selectedAppForMenu = null
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(imageVector = if (app.isFavorite) Icons.Outlined.Star else Icons.Default.Star, contentDescription = null)
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Text(if (app.isFavorite) "Hapus dari Favorit" else "Sematkan ke Favorit")
+                                }
+                            }
+
+                            TextButton(
+                                onClick = { showRenameDialog = true },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(imageVector = Icons.Default.Edit, contentDescription = null)
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Text("Ubah Nama (Rename)")
+                                }
+                            }
+
+                            TextButton(
+                                onClick = {
+                                    val currentHidden = prefs.getStringSet("hidden_apps", emptySet()) ?: emptySet()
+                                    val updated = currentHidden.toMutableSet()
+                                    updated.add(app.packageName)
+                                    saveHidden(updated)
+                                    loadApps()
+                                    selectedAppForMenu = null
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(imageVector = Icons.Default.VisibilityOff, contentDescription = null)
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Text("Sembunyikan Aplikasi")
+                                }
+                            }
+
+                            TextButton(
+                                onClick = {
+                                    try {
+                                        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                            data = Uri.fromParts("package", app.packageName, null)
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        context.startActivity(intent)
+                                    } catch (e: Exception) {}
+                                    selectedAppForMenu = null
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(imageVector = Icons.Default.Info, contentDescription = null)
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Text("Info Aplikasi")
+                                }
+                            }
+
+                            TextButton(
+                                onClick = {
+                                    try {
+                                        val intent = Intent(Intent.ACTION_DELETE).apply {
+                                            data = Uri.fromParts("package", app.packageName, null)
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        context.startActivity(intent)
+                                    } catch (e: Exception) {}
+                                    selectedAppForMenu = null
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(imageVector = Icons.Default.Delete, contentDescription = null, tint = Color.Red)
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Text("Uninstall Aplikasi", color = Color.Red)
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {},
+                    dismissButton = {
+                        TextButton(onClick = { selectedAppForMenu = null }) { Text("Batal") }
+                    }
+                )
+            }
+        }
+
+        popupFolderApp?.let { favApp ->
             AlertDialog(
-                onDismissRequest = { selectedAppForMenu = null },
+                onDismissRequest = { popupFolderApp = null },
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        androidx.compose.foundation.Image(
-                            bitmap = app.icon.toBitmap().asImageBitmap(),
-                            contentDescription = null,
-                            modifier = Modifier.size(36.dp)
-                        )
+                        Icon(imageVector = Icons.Default.Folder, contentDescription = null, tint = Color.Yellow)
                         Spacer(modifier = Modifier.width(12.dp))
-                        Text(
-                            text = app.label,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Text("Folder Favorit: ${favApp.customLabel}")
                     }
                 },
                 text = {
                     Column {
-                        // Sematkan / Hapus Favorit
-                        TextButton(
-                            onClick = {
-                                val currentSet = prefs.getStringSet("favorites", emptySet()) ?: emptySet()
-                                val updated = currentSet.toMutableSet()
-                                if (app.isFavorite) {
-                                    updated.remove(app.packageName)
-                                } else {
-                                    updated.add(app.packageName)
-                                }
-                                saveFavorites(updated)
-                                loadApps()
-                                selectedAppForMenu = null
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = if (app.isFavorite) Icons.Outlined.Star else Icons.Default.Star,
-                                    contentDescription = null
-                                )
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Text(if (app.isFavorite) "Hapus dari Favorit" else "Sematkan ke Favorit")
-                            }
-                        }
-
-                        // Info Aplikasi
-                        TextButton(
+                        Text("Akses cepat & pintasan untuk ${favApp.customLabel}:", color = Color.White.copy(alpha = 0.8f), fontSize = 14.sp)
+                        Spacer(modifier = Modifier.height(12.dp))
+                        
+                        OutlinedButton(
                             onClick = {
                                 try {
                                     val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                        data = Uri.fromParts("package", app.packageName, null)
+                                        data = Uri.fromParts("package", favApp.packageName, null)
                                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                     }
                                     context.startActivity(intent)
-                                } catch (e: Exception) {
-                                    Toast.makeText(context, "Gagal membuka Info Aplikasi", Toast.LENGTH_SHORT).show()
-                                }
-                                selectedAppForMenu = null
+                                } catch (e: Exception) {}
+                                popupFolderApp = null
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(imageVector = Icons.Default.Info, contentDescription = null)
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Text("Info Aplikasi")
-                            }
+                            Text("Buka Setelan App")
                         }
-
-                        // Uninstall
-                        TextButton(
+                        
+                        Spacer(modifier = Modifier.height(8.dp))
+                        
+                        OutlinedButton(
                             onClick = {
                                 try {
-                                    val intent = Intent(Intent.ACTION_DELETE).apply {
-                                        data = Uri.fromParts("package", app.packageName, null)
+                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=${favApp.packageName}")).apply {
                                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                     }
                                     context.startActivity(intent)
                                 } catch (e: Exception) {
-                                    Toast.makeText(context, "Gagal uninstall", Toast.LENGTH_SHORT).show()
+                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=${favApp.packageName}")).apply {
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    }
+                                    context.startActivity(intent)
                                 }
-                                selectedAppForMenu = null
+                                popupFolderApp = null
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(imageVector = Icons.Default.Delete, contentDescription = null, tint = Color.Red)
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Text("Uninstall Aplikasi", color = Color.Red)
+                            Text("Buka di Play Store")
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { popupFolderApp = null }) { Text("Tutup") }
+                }
+            )
+        }
+
+        if (showSettingsDialog) {
+            AlertDialog(
+                onDismissRequest = { showSettingsDialog = false },
+                title = { Text("Pengaturan Launcher") },
+                text = {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = userName,
+                            onValueChange = {
+                                userName = it
+                                prefs.edit().putString("user_name", it).apply()
+                            },
+                            label = { Text("Nama Pengguna / Sapaan") },
+                            singleLine = true
+                        )
+
+                        Column {
+                            Text("Ukuran Jam: ${clockSize.toInt()} sp", fontSize = 12.sp)
+                            Slider(
+                                value = clockSize,
+                                onValueChange = {
+                                    clockSize = it
+                                    prefs.edit().putFloat("clock_size", it).apply()
+                                },
+                                valueRange = 40f..72f
+                            )
+                        }
+
+                        Column {
+                            Text("Ukuran Ikon: ${iconSize} dp", fontSize = 12.sp)
+                            Slider(
+                                value = iconSize.toFloat(),
+                                onValueChange = {
+                                    iconSize = it.toInt()
+                                    prefs.edit().putInt("icon_size", it.toInt()).apply()
+                                },
+                                valueRange = 32f..56f
+                            )
+                        }
+
+                        Column {
+                            Text("Ketajaman Scrim Wallpaper: ${(scrimAlpha * 100).toInt()}%", fontSize = 12.sp)
+                            Slider(
+                                value = scrimAlpha,
+                                onValueChange = {
+                                    scrimAlpha = it
+                                    prefs.edit().putFloat("scrim_alpha", it).apply()
+                                },
+                                valueRange = 0.10f..0.70f
+                            )
+                        }
+
+                        val hiddenCount = hiddenPackages.size
+                        if (hiddenCount > 0) {
+                            TextButton(onClick = {
+                                prefs.edit().putStringSet("hidden_apps", emptySet()).apply()
+                                hiddenPackages = emptySet()
+                                loadApps()
+                                Toast.makeText(context, "Semua aplikasi tersembunyi dipulihkan", Toast.LENGTH_SHORT).show()
+                            }) {
+                                Text("Pulihkan $hiddenCount Aplikasi Tersembunyi", color = Color.Yellow)
                             }
                         }
                     }
                 },
-                confirmButton = {},
-                dismissButton = {
-                    TextButton(onClick = { selectedAppForMenu = null }) {
-                        Text("Batal")
-                    }
+                confirmButton = {
+                    TextButton(onClick = { showSettingsDialog = false }) { Text("Selesai") }
                 }
             )
         }
     }
 }
 
+fun evaluateMath(expr: String): String {
+    return try {
+        val clean = expr.replace(" ", "")
+        if (clean.contains("+")) {
+            val parts = clean.split("+")
+            parts.sumOf { it.toDouble() }.toString()
+        } else if (clean.contains("-")) {
+            val parts = clean.split("-")
+            parts[0].toDouble() - parts.drop(1).sumOf { it.toDouble() }
+        } else if (clean.contains("*")) {
+            val parts = clean.split("*")
+            parts.fold(1.0) { acc, s -> acc * s.toDouble() }.toString()
+        } else if (clean.contains("/")) {
+            val parts = clean.split("/")
+            parts[0].toDouble() / parts[1].toDouble()
+        } else {
+            clean.toDouble().toString()
+        }
+    } catch (e: Exception) {
+        "Format salah"
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HeaderClockAndDate(
+    userName: String,
+    clockSize: Float,
     onClockClick: () -> Unit,
-    onDateClick: () -> Unit
+    onDateClick: () -> Unit,
+    onSettingsClick: () -> Unit
 ) {
     var currentTime by remember { mutableStateOf("") }
     var currentDate by remember { mutableStateOf("") }
-    var greeting by remember { mutableStateOf("Halo, Daryl") }
+    var greeting by remember { mutableStateOf("Halo, $userName") }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(userName) {
         val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
         val dateFormat = SimpleDateFormat("EEEE, d MMMM", Locale.getDefault())
         while (true) {
@@ -637,43 +883,60 @@ fun HeaderClockAndDate(
             currentDate = dateFormat.format(now)
             val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
             greeting = when (hour) {
-                in 4..10 -> "Selamat Pagi, Daryl ☀️"
-                in 11..14 -> "Selamat Siang, Daryl 🌤️"
-                in 15..18 -> "Selamat Sore, Daryl 🌇"
-                else -> "Selamat Malam, Daryl 🌙"
+                in 4..10 -> "Selamat Pagi, $userName ☀️"
+                in 11..14 -> "Selamat Siang, $userName 🌤️"
+                in 15..18 -> "Selamat Sore, $userName 🌇"
+                else -> "Selamat Malam, $userName 🌙"
             }
             kotlinx.coroutines.delay(1000)
         }
     }
 
-    Column {
-        Text(
-            text = greeting,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Medium,
-            color = Color.White.copy(alpha = 0.9f)
-        )
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = currentTime.ifEmpty { "12:00" },
-            fontSize = 58.sp,
-            fontWeight = FontWeight.ExtraLight,
-            color = Color.White,
-            modifier = Modifier.combinedClickable(
-                onClick = onClockClick,
-                onLongClick = {}
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.Top
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = greeting,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium,
+                color = Color.White.copy(alpha = 0.9f)
             )
-        )
-        Text(
-            text = currentDate.ifEmpty { "Hari ini" },
-            fontSize = 16.sp,
-            fontWeight = FontWeight.Normal,
-            color = Color.White.copy(alpha = 0.8f),
-            modifier = Modifier.combinedClickable(
-                onClick = onDateClick,
-                onLongClick = {}
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = currentTime.ifEmpty { "12:00" },
+                fontSize = clockSize.sp,
+                fontWeight = FontWeight.ExtraLight,
+                color = Color.White,
+                modifier = Modifier.combinedClickable(
+                    onClick = onClockClick,
+                    onLongClick = {}
+                )
             )
-        )
+            Text(
+                text = currentDate.ifEmpty { "Hari ini" },
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Normal,
+                color = Color.White.copy(alpha = 0.8f),
+                modifier = Modifier.combinedClickable(
+                    onClick = onDateClick,
+                    onLongClick = {}
+                )
+            )
+        }
+
+        IconButton(
+            onClick = onSettingsClick,
+            modifier = Modifier.size(40.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Settings,
+                contentDescription = "Pengaturan",
+                tint = Color.White.copy(alpha = 0.8f)
+            )
+        }
     }
 }
 
@@ -681,13 +944,22 @@ fun HeaderClockAndDate(
 @Composable
 fun AppRowItem(
     app: AppItem,
+    iconSize: Int,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    onSwipeRight: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures { _, dragAmount ->
+                    if (dragAmount > 30f) {
+                        onSwipeRight()
+                    }
+                }
+            }
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick
@@ -697,12 +969,12 @@ fun AppRowItem(
     ) {
         androidx.compose.foundation.Image(
             bitmap = app.icon.toBitmap().asImageBitmap(),
-            contentDescription = app.label,
-            modifier = Modifier.size(40.dp)
+            contentDescription = app.customLabel,
+            modifier = Modifier.size(iconSize.dp)
         )
         Spacer(modifier = Modifier.width(16.dp))
         Text(
-            text = app.label,
+            text = app.customLabel,
             fontSize = 17.sp,
             fontWeight = if (app.isFavorite) FontWeight.SemiBold else FontWeight.Normal,
             color = Color.White,
