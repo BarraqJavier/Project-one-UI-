@@ -31,6 +31,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -215,6 +216,7 @@ fun LauncherScreen(
     var searchQuery by remember { mutableStateOf("") }
     var isSearching by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var isQuickEdgePanelOpen by remember { mutableStateOf(false) }
     var selectedAppForMenu by remember { mutableStateOf<AppItem?>(null) }
     var popupFolderApp by remember { mutableStateOf<AppItem?>(null) }
 
@@ -371,7 +373,8 @@ fun LauncherScreen(
                             Toast.makeText(context, "Kalender dibuka", Toast.LENGTH_SHORT).show()
                         }
                     },
-                    onSettingsClick = { showSettingsDialog = true }
+                    onSettingsClick = { showSettingsDialog = true },
+                    onQuickPanelClick = { isQuickEdgePanelOpen = true }
                 )
 
                 Spacer(modifier = Modifier.height(16.dp))
@@ -837,6 +840,41 @@ fun LauncherScreen(
                 }
             )
         }
+
+        // Right edge handle pill for Infinix Hot 50 gesture avoidance
+        if (!isQuickEdgePanelOpen) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(14.dp)
+                    .height(72.dp)
+                    .clip(RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp))
+                    .background(Color.White.copy(alpha = 0.2f))
+                    .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)), RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp))
+                    .pointerInput(Unit) {
+                        detectHorizontalDragGestures { _, dragAmount ->
+                            if (dragAmount < -8f) {
+                                isQuickEdgePanelOpen = true
+                            }
+                        }
+                    }
+                    .clickable { isQuickEdgePanelOpen = true },
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(4.dp)
+                        .height(28.dp)
+                        .background(Color.White.copy(alpha = 0.8f), RoundedCornerShape(2.dp))
+                )
+            }
+        }
+
+        QuickEdgePanel(
+            isVisible = isQuickEdgePanelOpen,
+            onDismiss = { isQuickEdgePanelOpen = false },
+            context = context
+        )
     }
 }
 
@@ -870,7 +908,8 @@ fun HeaderClockAndDate(
     clockSize: Float,
     onClockClick: () -> Unit,
     onDateClick: () -> Unit,
-    onSettingsClick: () -> Unit
+    onSettingsClick: () -> Unit,
+    onQuickPanelClick: () -> Unit
 ) {
     var currentTime by remember { mutableStateOf("") }
     var currentDate by remember { mutableStateOf("") }
@@ -929,15 +968,30 @@ fun HeaderClockAndDate(
             )
         }
 
-        IconButton(
-            onClick = onSettingsClick,
-            modifier = Modifier.size(40.dp)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                imageVector = Icons.Default.Settings,
-                contentDescription = "Pengaturan",
-                tint = Color.White.copy(alpha = 0.8f)
-            )
+            IconButton(
+                onClick = onQuickPanelClick,
+                modifier = Modifier.size(40.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Bolt,
+                    contentDescription = "Quick Panel",
+                    tint = Color.White.copy(alpha = 0.8f)
+                )
+            }
+            IconButton(
+                onClick = onSettingsClick,
+                modifier = Modifier.size(40.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Settings,
+                    contentDescription = "Pengaturan",
+                    tint = Color.White.copy(alpha = 0.8f)
+                )
+            }
         }
     }
 }
@@ -1090,8 +1144,9 @@ fun QuickEdgePanel(
             modifier = Modifier
                 .padding(end = 16.dp)
                 .width(280.dp)
+                .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)), RoundedCornerShape(24.dp))
                 .clip(RoundedCornerShape(24.dp)),
-            colors = CardDefaults.cardColors(containerColor = Color(0xEE1E1E2C))
+            colors = CardDefaults.cardColors(containerColor = Color(0xCC181824))
         ) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -1131,7 +1186,9 @@ fun QuickEdgePanel(
                         value = volume,
                         onValueChange = { 
                             volume = it
-                            audioManager.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, it.toInt(), 0)
+                            try {
+                                audioManager.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, it.toInt(), 0)
+                            } catch (e: Exception) {}
                         },
                         valueRange = 0f..15f
                     )
@@ -1141,7 +1198,16 @@ fun QuickEdgePanel(
                     Text(text = "☀️ Kecerahan: ${"$"}{brightness.toInt()}", color = Color.White, fontSize = 12.sp)
                     Slider(
                         value = brightness,
-                        onValueChange = { brightness = it },
+                        onValueChange = { 
+                            brightness = it
+                            try {
+                                android.provider.Settings.System.putInt(
+                                    context.contentResolver,
+                                    android.provider.Settings.System.SCREEN_BRIGHTNESS,
+                                    it.toInt()
+                                )
+                            } catch (e: Exception) {}
+                        },
                         valueRange = 0f..255f
                     )
                 }
