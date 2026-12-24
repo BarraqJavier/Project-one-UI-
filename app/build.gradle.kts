@@ -20,9 +20,9 @@ android {
             val keystoreFile = file("release.jks")
             if (keystoreFile.exists()) {
                 storeFile = keystoreFile
-                storePassword = System.getenv("SIGNING_STORE_PASSWORD") ?: "android"
-                keyAlias = System.getenv("SIGNING_KEY_ALIAS") ?: "key0"
-                keyPassword = System.getenv("SIGNING_KEY_PASSWORD") ?: "android"
+                storePassword = System.getenv("KEYSTORE_PASSWORD") ?: System.getenv("SIGNING_STORE_PASSWORD") ?: "android"
+                keyAlias = System.getenv("KEY_ALIAS") ?: System.getenv("SIGNING_KEY_ALIAS") ?: "niagara-key"
+                keyPassword = System.getenv("KEY_PASSWORD") ?: System.getenv("SIGNING_KEY_PASSWORD") ?: System.getenv("KEYSTORE_PASSWORD") ?: "android"
             }
         }
     }
