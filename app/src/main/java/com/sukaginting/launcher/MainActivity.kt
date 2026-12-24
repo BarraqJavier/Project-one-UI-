@@ -626,6 +626,7 @@ fun HeaderClockAndDate(
 ) {
     var currentTime by remember { mutableStateOf("") }
     var currentDate by remember { mutableStateOf("") }
+    var greeting by remember { mutableStateOf("Halo, Daryl") }
 
     LaunchedEffect(Unit) {
         val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
@@ -634,11 +635,25 @@ fun HeaderClockAndDate(
             val now = Date()
             currentTime = timeFormat.format(now)
             currentDate = dateFormat.format(now)
+            val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+            greeting = when (hour) {
+                in 4..10 -> "Selamat Pagi, Daryl ☀️"
+                in 11..14 -> "Selamat Siang, Daryl 🌤️"
+                in 15..18 -> "Selamat Sore, Daryl 🌇"
+                else -> "Selamat Malam, Daryl 🌙"
+            }
             kotlinx.coroutines.delay(1000)
         }
     }
 
     Column {
+        Text(
+            text = greeting,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            color = Color.White.copy(alpha = 0.9f)
+        )
+        Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = currentTime.ifEmpty { "12:00" },
             fontSize = 58.sp,
